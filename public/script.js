@@ -50,6 +50,7 @@
   let token = null;
   let stream = null;
   let lastSnap = null;
+  let lastPenaltyKey = null;
 
   // 効果音
   let audioCtx = null;
@@ -367,5 +368,6 @@
     updateStatus();
   }
 })();
+
 
 
