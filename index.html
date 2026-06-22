@@ -1,0 +1,74 @@
+﻿<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>まる罰ゲーム ONLINE</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="app">
+    <h1>まる罰ゲーム <span class="badge">ONLINE</span></h1>
+    <p class="lead">○と×を交互に置いて、3つ揃ったら <strong>罰ゲーム</strong>！</p>
+
+    <div class="room" id="roomPanel">
+      <div class="room-info">
+        <span class="label">部屋</span>
+        <code id="roomCode">----</code>
+        <span class="label">あなた</span>
+        <span id="myRole" class="role">-</span>
+        <span class="label">状態</span>
+        <span id="connStatus" class="status-dot offline">未接続</span>
+      </div>
+      <div class="room-actions">
+        <button id="createRoom" class="btn btn-primary">部屋を作る</button>
+        <button id="copyLink" class="btn">招待リンクをコピー</button>
+      </div>
+      <p class="hint" id="hint">「部屋を作る」を押すと、あなた＝まる（○）になります。リンクを送った相手はばつ（×）。</p>
+    </div>
+
+    <div class="status" id="status">準備中…</div>
+
+    <div class="board" id="board" role="grid" aria-label="まる罰ゲームの盤">
+      <button class="cell" data-index="0" aria-label="マス 1"></button>
+      <button class="cell" data-index="1" aria-label="マス 2"></button>
+      <button class="cell" data-index="2" aria-label="マス 3"></button>
+      <button class="cell" data-index="3" aria-label="マス 4"></button>
+      <button class="cell" data-index="4" aria-label="マス 5"></button>
+      <button class="cell" data-index="5" aria-label="マス 6"></button>
+      <button class="cell" data-index="6" aria-label="マス 7"></button>
+      <button class="cell" data-index="7" aria-label="マス 8"></button>
+      <button class="cell" data-index="8" aria-label="マス 9"></button>
+    </div>
+
+    <div class="controls">
+      <button id="reset" class="btn" disabled>リセット</button>
+      <button id="mute" class="btn btn-ghost" type="button" aria-pressed="false">音をオン</button>
+    </div>
+
+    <details class="prompts-box">
+      <summary>罰ゲーム一覧（編集可能）</summary>
+      <textarea id="prompts" rows="6" spellcheck="false"></textarea>
+      <small>1行につき1つ。空のときは内蔵のお題を使います。</small>
+    </details>
+  </main>
+
+  <div class="overlay" id="overlay" aria-hidden="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="penaltyTitle">
+      <h2 id="penaltyTitle">罰ゲーム！</h2>
+      <p id="penaltyText" class="penalty-text">…</p>
+      <div class="penalty-meta">
+        <span id="penaltyLoser"></span>
+      </div>
+      <div class="modal-actions">
+        <button id="reroll" class="btn">別のお題に交代</button>
+        <button id="close" class="btn btn-primary">了解</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://js.pusher.com/8.2.0/pusher.min.js"></script>
+  <script src="config.js"></script>
+  <script src="script.js"></script>
+</body>
+</html>
