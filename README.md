@@ -1,53 +1,55 @@
 ﻿# まる罰ゲーム ONLINE
 
-2人でブラウザ越しに遊べるまるばつ + 罰ゲーム。GitHub Pages と Pusher Channels（無料枠）で動きます。
+2人でブラウザ越しに遊べる まるばつ + 罰ゲーム。**Render Web Service（Node.js + Express + SSE）** だけで動作し、外部サービス（Pusher等）への依存はゼロです。
 
-## セットアップ（5〜10分）
+## アーキテクチャ
+- `server.js` — Node.js + Express。インメモリで部屋状態を管理、`Server-Sent Events` でクライアントに配信
+- `public/` — フロントエンド（HTML / CSS / JS）
+- 状態同期: SSE (`/api/rooms/:rid/stream`)
+- 操作: `POST /api/rooms/:rid/move` など
 
-### 1. Pusher のキーを取得
-1. https://pusher.com/ で無料アカウントを作成
-2. Channels アプリを作成（リージョン: ap3 = 東京 推奨）
-3. "App Keys" タブを開く
-4. `key` と `cluster` をメモ
-
-### 2. キーを設定
-`config.js` の `YOUR_PUSHER_KEY` を実際のキーに置き換え、`cluster` を確認。
-
-```js
-window.PUSHER_CONFIG = {
-  key: "abcdef1234567890abcdef",   // ← あなたのkey
-  cluster: "ap3"                    // ← あなたが作ったcluster
-};
+## 構成
+```
+web/
+  server.js          # Express サーバー
+  package.json       # express 依存
+  render.yaml        # Render 設定
+  public/
+    index.html
+    styles.css
+    script.js
 ```
 
-### 3. GitHub に push
-1. https://github.com/new で新規リポジトリを作成（例: `marubatsu-online`、Public）
-2. この `web/` の中身を push:
+## Render へのデプロイ
+1. https://dashboard.render.com/ → "+ New" → "Web Service" ではなく **"Static Site" でも YAML 連携可**、ここでは **Web Service** を使います
+2. GitHubリポジトリ `marubatsu-online` を連携
+3. 自動検出されない場合:
+   - Environment: `Node`
+   - Build Command: `npm install`
+   - Start Command: `npm start`
+   - Plan: `Free`
+4. "Create Web Service" → 数分で `https://marubatsu-online.onrender.com` で公開
 
+## ローカル開発
 ```bash
 cd web
-git init
-git add .
-git commit -m "init"
-git branch -M main
-git remote add origin https://github.com/<YOUR_USERNAME>/marubatsu-online.git
-git push -u origin main
+npm install
+npm start
+# → http://localhost:3000
 ```
 
-> 毎回ユーザー名/パスワードを聞かれます。パスワード欄には **Personal Access Token (classic)** を貼り付けてください。
-> トークン作成: https://github.com/settings/tokens/new → `repo` にチェック → 生成 → 表示されたトークンをコピー
+## 遊び方
+1. 公開URLを開く
+2. 「部屋を作る」→ 招待リンクをコピー
+3. 相手がリンクを開く → 自動で対戦開始
+4. あなた=まる（○）、招待した相手=ばつ（×）
+5. 3つ揃ったら **負けた側** に罰ゲーム
 
-### 4. GitHub Pages を有効化
-1. リポジトリの **Settings → Pages**
-2. Source: `Deploy from a branch` / Branch: `main` / `/ (root)` → Save
-3. 数十秒後に `https://<YOUR_USERNAME>.github.io/marubatsu-online/` で公開されます
+## Render 無料プランの注意
+- 15分間アクセスがないとスリープ → 次のアクセスで10〜30秒の起動待ち
+- スリープ回避: [UptimeRobot](https://uptimerobot.com/)（無料）等で `/healthz` を5分おきにPing
 
-### 5. 遊ぶ
-- ブラウザで公開URLを開く
-- 「部屋を作る」→ 招待リンクをコピー → 相手に送る
-- 相手が開くと自動で対戦開始
-- あなた = まる（○）、招待した相手 = ばつ（×）
-
-## セキュリティ注意
-このリポジトリの config.js には Pusher の **key のみ** が含まれています。secret は絶対にコミットしないでください（secret はサーバーサイドでのみ使用するものなので、ブラウザ公開アプリでは不要です）。key が漏れても無料枠内であれば他人が好き勝手に部屋を作れる程度の影響です。secret を使う必要が出てきたらサーバー経由で Pusher を叩く構成にリファクタしてください。
-
+## 部屋仕様
+- 部屋ID: 6文字（A-Z, 2-9 から紛らわしい文字を除外）
+- 1部屋 = 最大2人
+- 古い部屋は30分更新なしで自動削除

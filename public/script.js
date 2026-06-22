@@ -19,21 +19,15 @@
     "目を閉じて30秒間その場で足踏み",
   ];
 
-  const WIN_LINES = [
-    [0,1,2],[3,4,5],[6,7,8],
-    [0,3,6],[1,4,7],[2,5,8],
-    [0,4,8],[2,4,6],
-  ];
-
   const STORAGE_KEY = "marubatsu.prompts.v1";
   const MUTE_KEY = "marubatsu.mute.v1";
+  const TOKEN_KEY = "marubatsu.token";
 
   const $ = (id) => document.getElementById(id);
   const boardEl = $("board");
   const cells = Array.from(boardEl.querySelectorAll(".cell"));
   const statusEl = $("status");
   const resetBtn = $("reset");
-  
   const promptsEl = $("prompts");
   const overlay = $("overlay");
   const penaltyText = $("penaltyText");
@@ -48,18 +42,14 @@
   const connStatusEl = $("connStatus");
   const hintEl = $("hint");
 
-  // 状態
   let state = Array(9).fill("");
   let current = "O";
   let gameOver = false;
-  let lastPenaltyFor = null;
-  let myRole = null;            // "O" | "X" | null
+  let myRole = null;     // "O" | "X" | null
   let roomId = null;
-  let pusher = null;
-  let channel = null;
-  let presenceMembers = {};     // id -> { role }
-  let pendingPrompt = null;
-  let promptsReady = false;
+  let token = null;
+  let stream = null;
+  let lastSnap = null;
 
   // 効果音
   let audioCtx = null;
@@ -87,7 +77,8 @@
   function updateStatus() {
     if (gameOver) return;
     if (!myRole) { setStatus("「部屋を作る」を押すか、招待リンクを開いてね"); return; }
-    if (Object.keys(presenceMembers).length < 2) { setConn("waiting", "相手待ち…"); setStatus("相手が参加するのを待っています…"); return; }
+    const cnt = (lastSnap && lastSnap.players) ? lastSnap.players.length : 0;
+    if (cnt < 2) { setConn("waiting", "相手待ち…"); setStatus("相手が参加するのを待っています…"); return; }
     setConn("online", "接続中");
     setStatus((current === "O" ? "まる（○）" : "ばつ（×）") + " のターン" + (current === myRole ? "  ← あなたの番" : ""));
   }
@@ -98,21 +89,14 @@
       cell.textContent = v === "O" ? "○" : v === "X" ? "×" : "";
       cell.classList.toggle("maruu", v === "O");
       cell.classList.toggle("batsu", v === "X");
-      const playable = !gameOver && v === "" && myRole && current === myRole && Object.keys(presenceMembers).length >= 2;
+      const cnt = (lastSnap && lastSnap.players) ? lastSnap.players.length : 0;
+      const playable = !gameOver && v === "" && myRole && current === myRole && cnt >= 2;
       cell.disabled = !playable;
     });
-    resetBtn.disabled = !myRole || Object.keys(presenceMembers).length < 2;
+    const cnt = (lastSnap && lastSnap.players) ? lastSnap.players.length : 0;
+    resetBtn.disabled = !myRole || cnt < 2;
   }
 
-  function checkWinner() {
-    for (const [a,b,c] of WIN_LINES) {
-      if (state[a] && state[a] === state[b] && state[a] === state[c]) {
-        return { winner: state[a], line: [a,b,c] };
-      }
-    }
-    if (state.every(v => v !== "")) return { winner: null, draw: true };
-    return null;
-  }
   function highlight(line) { line.forEach(i => cells[i].classList.add("win")); }
   function clearHighlight() { cells.forEach(c => c.classList.remove("win")); }
 
@@ -122,7 +106,6 @@
   }
 
   function showPenalty(loser, prompt) {
-    lastPenaltyFor = loser;
     penaltyText.textContent = prompt || pickPrompt();
     penaltyLoser.textContent = loser === "O" ? "まる（○）の負け" : "ばつ（×）の負け";
     overlay.classList.add("show");
@@ -133,7 +116,7 @@
     overlay.setAttribute("aria-hidden", "true");
   }
 
-  // 効果音（前回と同じ）
+  // 効果音
   function ensureAudio() {
     if (audioCtx) return audioCtx;
     try {
@@ -179,234 +162,178 @@
   }
 
   // === ネットワーク ===
-  function genRoomId() {
-    const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-    let s = "";
-    for (let i = 0; i < 6; i++) s += chars[Math.floor(Math.random()*chars.length)];
-    return s;
-  }
-
-  function buildInviteUrl(rid) {
-    const u = new URL(window.location.href);
-    u.search = "";
-    u.hash = "";
-    u.searchParams.set("room", rid);
-    return u.toString();
-  }
-
-  function initPusher() {
-    const cfg = window.PUSHER_CONFIG || {};
-    if (!cfg.key || cfg.key === "YOUR_PUSHER_KEY") {
-      setConn("offline", "config未設定");
-      setStatus("config.js に Pusher の key と cluster を設定してください");
-      return false;
+  async function api(method, path, body) {
+    const opts = { method, headers: { "Content-Type": "application/json" } };
+    if (body) opts.body = JSON.stringify(body);
+    const r = await fetch(path, opts);
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const e = new Error(data.error || ("http_" + r.status));
+      e.status = r.status;
+      throw e;
     }
-    try {
-      pusher = new Pusher(cfg.key, { cluster: cfg.cluster });
-      return true;
-    } catch (e) {
-      setConn("offline", "Pusher 初期化失敗");
-      return false;
-    }
+    return data;
   }
 
-  function joinRoom(rid, asCreator) {
-    if (!initPusher()) return;
-    roomId = rid;
-    roomCodeEl.textContent = rid;
-    setConn("waiting", "接続中…");
-    presenceMembers = {};
-
-    // presence チャンネル: 誰が参加しているかを把握し、roleを決定
-    const ch = pusher.subscribe("presence-room-" + rid);
-    channel = ch;
-
-    ch.bind("pusher:subscription_succeeded", () => {
-      const ids = Object.keys(ch.members.members);
-      // 役割の決定
-      if (asCreator) {
-        myRole = "O";
-      } else {
-        // 2人目の参加者 = X
-        myRole = "X";
-      }
-      myRoleEl.textContent = myRole;
-      myRoleEl.classList.remove("O","X");
-      myRoleEl.classList.add(myRole);
-      // 自分の参加を通知
-      ch.trigger("client-role", { role: myRole, id: ch.members.me.id });
-      refreshMembers(ch.members.members);
-      // 既存メンバーに状態同期を依頼
-      if (!asCreator) {
-        ch.trigger("client-request-state", { from: ch.members.me.id });
-      } else {
-        // 新規ゲーム開始
-        resetLocalGameState();
-        render();
-        updateStatus();
-      }
-    });
-
-    ch.bind("pusher:member_added", (member) => {
-      refreshMembers(ch.members.members);
-      updateStatus();
-      render();
-    });
-    ch.bind("pusher:member_removed", (member) => {
-      refreshMembers(ch.members.members);
-      updateStatus();
-      render();
-    });
-
-    ch.bind("client-role", (data) => {
-      presenceMembers[data.id] = { role: data.role };
-      // 役割の競合を検出した場合はクレーム
-      const roles = Object.values(presenceMembers).map(m => m.role);
-      if (roles.filter(r => r === "O").length > 1 || roles.filter(r => r === "X").length > 1) {
-        // 単純に、あとから参加した方が X になる
-        ch.trigger("client-role", { role: "X", id: ch.members.me.id });
-      }
-    });
-
-    ch.bind("client-move", (data) => {
-      applyRemoteMove(data);
-    });
-    ch.bind("client-reset", () => {
-      resetLocalGameState();
-      hidePenalty();
-      render();
-      updateStatus();
-    });
-    ch.bind("client-state", (data) => {
-      // 新規参加者への状態同期
-      applyRemoteMove({ state: data.state, current: data.current, gameOver: data.gameOver, line: data.line });
-    });
-    ch.bind("client-request-state", (data) => {
-      // 既存メンバーが新規メンバーに状態を返す
-      ch.trigger("client-state", {
-        to: data.from,
-        state: state,
-        current: current,
-        gameOver: gameOver,
-        line: (function(){ const r = checkWinner(); return r && r.line ? r.line : null; })()
-      });
-    });
-    ch.bind("client-penalty", (data) => {
-      showPenalty(data.loser, data.prompt);
-      sfxPenalty();
-    });
-    ch.bind("client-reroll", (data) => {
-      penaltyText.textContent = data.prompt;
-      sfxReroll();
-    });
-  }
-
-  function refreshMembers(members) {
-    presenceMembers = {};
-    Object.keys(members).forEach(id => {
-      presenceMembers[id] = { id };
-    });
-  }
-
-  function applyRemoteMove(data) {
-    if (data.state) state = data.state.slice();
-    if (data.current) current = data.current;
+  function applySnapshot(snap) {
+    if (!snap) return;
+    lastSnap = snap;
+    const prevState = state.slice();
+    const prevGameOver = gameOver;
+    state = snap.state.slice();
+    current = snap.current;
     clearHighlight();
-    if (data.gameOver) {
+    if (snap.gameOver) {
       gameOver = true;
-      if (data.line) highlight(data.line);
+      if (snap.line) highlight(snap.line);
     } else {
       gameOver = false;
     }
+    // 効果音
+    if (!prevGameOver && gameOver) {
+      if (snap.winner) sfxWin();
+      else sfxDraw();
+    } else {
+      // 誰かが置いた音を鳴らす
+      for (let i = 0; i < 9; i++) {
+        if (state[i] !== prevState[i] && state[i] !== "") {
+          sfxPlace(state[i] === "O");
+          break;
+        }
+      }
+    }
+    // 罰ゲーム表示: 新しいペナルティが発生 or 内容が変わった時だけ表示
+    if (snap.lastPenalty) {
+      const lp = snap.lastPenalty;
+      const key = lp.loser + "|" + lp.prompt;
+      if (key !== lastPenaltyKey) {
+        lastPenaltyKey = key;
+        showPenalty(lp.loser, lp.prompt);
+        sfxPenalty();
+      }
+    } else {
+      lastPenaltyKey = null;
+      hidePenalty();
+    }
     render();
     updateStatus();
   }
 
-  function resetLocalGameState() {
-    state = Array(9).fill("");
-    current = "O";
-    gameOver = false;
-    lastPenaltyFor = null;
-    clearHighlight();
+  function startStream() {
+    if (stream) { try { stream.close(); } catch (_) {} }
+    stream = new EventSource("/api/rooms/" + roomId + "/stream");
+    stream.onopen = () => { setConn("online", "接続中"); };
+    stream.onerror = () => {
+      setConn("waiting", "再接続中…");
+    };
+    stream.onmessage = (e) => {
+      try { applySnapshot(JSON.parse(e.data)); } catch (_) {}
+    };
   }
 
-  function handleCellClick(e) {
-    if (gameOver || !myRole) return;
-    if (Object.keys(presenceMembers).length < 2) return;
+  async function createRoom() {
+    try {
+      const data = await api("POST", "/api/rooms");
+      roomId = data.roomId;
+      token = data.token;
+      myRole = data.role;
+      try { localStorage.setItem(TOKEN_KEY + "." + roomId, token); } catch (_) {}
+      roomCodeEl.textContent = roomId;
+      myRoleEl.textContent = myRole;
+      myRoleEl.classList.remove("O","X");
+      myRoleEl.classList.add(myRole);
+      const u = new URL(window.location.href);
+      u.search = "";
+      u.hash = "";
+      u.searchParams.set("room", roomId);
+      history.replaceState(null, "", u.toString());
+      setConn("waiting", "相手待ち…");
+      startStream();
+      updateStatus();
+      render();
+    } catch (e) {
+      setConn("offline", "作成失敗");
+      setStatus("部屋作成に失敗しました: " + e.message);
+    }
+  }
+
+  async function joinRoom(rid) {
+    setConn("waiting", "接続中…");
+    roomId = rid.toUpperCase();
+    roomCodeEl.textContent = roomId;
+    try {
+      const data = await api("POST", "/api/rooms/" + roomId + "/join");
+      if (data.error === "no_room") {
+        setConn("offline", "部屋なし");
+        setStatus("部屋が見つかりません");
+        return;
+      }
+      if (data.error === "full") {
+        // 満員 = スナップショットを取得して観戦モード
+        const snap = await api("GET", "/api/rooms/" + roomId);
+        myRole = null;
+        applySnapshot(snap);
+        setConn("online", "観戦中");
+        setStatus("部屋は満員です（観戦モード）");
+        startStream();
+        return;
+      }
+      token = data.token;
+      myRole = data.role;
+      try { localStorage.setItem(TOKEN_KEY + "." + roomId, token); } catch (_) {}
+      myRoleEl.textContent = myRole;
+      myRoleEl.classList.remove("O","X");
+      myRoleEl.classList.add(myRole);
+      applySnapshot(data.snapshot);
+      startStream();
+    } catch (e) {
+      setConn("offline", "参加失敗");
+      setStatus("参加に失敗: " + e.message);
+    }
+  }
+
+  async function handleCellClick(e) {
+    if (gameOver || !myRole || !token) return;
     if (current !== myRole) return;
     const idx = Number(e.currentTarget.dataset.index);
     if (state[idx] !== "") return;
-    state[idx] = myRole;
-    sfxPlace(myRole === "O");
-    render();
-    const result = checkWinner();
-    let line = null;
-    if (result) {
-      if (result.winner) {
-        highlight(result.line);
-        line = result.line;
-        gameOver = true;
-        setStatus((result.winner === "O" ? "まる（○）" : "ばつ（×）") + " の負け…！");
-        sfxWin();
-        // 罰ゲーム抽選は負け側に託す（=自分 or 相手）
-        const loser = result.winner;
-        // 表示は双方で見る。prompt はランダムで送信
-        const prompt = pickPrompt();
-        pendingPrompt = prompt;
-        channel.trigger("client-penalty", { loser, prompt });
-        showPenalty(loser, prompt);
-      } else {
-        gameOver = true;
-        setStatus("引き分け！");
-        sfxDraw();
-      }
-      render();
-    } else {
-      current = current === "O" ? "X" : "O";
-      updateStatus();
+    try {
+      await api("POST", "/api/rooms/" + roomId + "/move", { token, index: idx });
+      // 状態はSSEで反映される
+    } catch (err) {
+      // 必要ならエラー表示
     }
-    // 相手に同期
-    channel.trigger("client-move", { state, current, gameOver, line });
   }
 
-  // === UI 結線 ===
+  async function handleReset() {
+    if (!token) return;
+    try { await api("POST", "/api/rooms/" + roomId + "/reset", { token }); } catch (_) {}
+  }
+
+  async function handleReroll() {
+    if (!token) return;
+    try { await api("POST", "/api/rooms/" + roomId + "/reroll", { token }); } catch (_) {}
+  }
+
+  // === UI結線 ===
   cells.forEach(cell => cell.addEventListener("click", handleCellClick));
-
-  createRoomBtn.addEventListener("click", () => {
-    const rid = genRoomId();
-    const url = buildInviteUrl(rid);
-    history.replaceState(null, "", "?room=" + rid);
-    joinRoom(rid, true);
-  });
-
+  createRoomBtn.addEventListener("click", createRoom);
   copyLinkBtn.addEventListener("click", async () => {
     if (!roomId) return;
-    const url = buildInviteUrl(roomId);
+    const u = new URL(window.location.href);
+    u.search = "";
+    u.hash = "";
+    u.searchParams.set("room", roomId);
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(u.toString());
       copyLinkBtn.textContent = "コピーしました ✓";
       setTimeout(() => (copyLinkBtn.textContent = "招待リンクをコピー"), 1500);
     } catch (_) {
-      prompt("リンクをコピーできませんでした。手動でコピーしてください:", url);
+      prompt("リンクをコピーできませんでした:", u.toString());
     }
   });
-
-  resetBtn.addEventListener("click", () => {
-    if (!channel) return;
-    resetLocalGameState();
-    hidePenalty();
-    render();
-    updateStatus();
-    channel.trigger("client-reset", {});
-  });
-
-  rerollBtn.addEventListener("click", () => {
-    if (!lastPenaltyFor) return;
-    const p = pickPrompt();
-    penaltyText.textContent = p;
-    sfxReroll();
-    if (channel) channel.trigger("client-reroll", { prompt: p });
-  });
+  resetBtn.addEventListener("click", handleReset);
+  rerollBtn.addEventListener("click", handleReroll);
   closeBtn.addEventListener("click", hidePenalty);
   overlay.addEventListener("click", (e) => { if (e.target === overlay) hidePenalty(); });
   document.addEventListener("keydown", (e) => {
@@ -431,14 +358,14 @@
   document.addEventListener("click", unlockOnce);
   document.addEventListener("keydown", unlockOnce);
 
-  // 初期表示：URLに ?room=XXXX があれば参加モードで開始
+  // 初期表示
   const params = new URLSearchParams(window.location.search);
   const initialRoom = params.get("room");
   if (initialRoom) {
-    roomCodeEl.textContent = initialRoom;
-    joinRoom(initialRoom.toUpperCase(), false);
+    joinRoom(initialRoom);
   } else {
     updateStatus();
   }
 })();
+
 

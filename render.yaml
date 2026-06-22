@@ -1,0 +1,9 @@
+﻿services:
+  - type: web
+    name: marubatsu-online
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeploy: true
